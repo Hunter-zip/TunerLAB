@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64,
-    Ordering::{Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, Mutex};
 
@@ -59,7 +59,9 @@ struct ParamsCell {
 
 impl ParamsCell {
     fn store(&self, p: Params) {
-        self.seq.fetch_add(1, Relaxed);
+        // AcqRel keeps the odd sequence tag from being reordered after the field writes on
+        // weakly ordered targets (ARM64); the Release below publishes the completed snapshot.
+        self.seq.fetch_add(1, AcqRel);
         self.rpm.store(p.rpm.to_bits(), Relaxed);
         self.throttle.store(p.throttle.to_bits(), Relaxed);
         self.air_flow_g_s.store(p.air_flow_g_s.to_bits(), Relaxed);
