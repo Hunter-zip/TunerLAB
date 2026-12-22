@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use tunerlab_core::{EngineCondition, EngineSim, Language};
 
+pub use output::Health;
 use output::Output;
 use synth::{event_sounds, Command, Note, Params};
 use timeline::Timeline;
@@ -81,9 +82,22 @@ impl EngineSound {
         }
     }
 
+    /// Sound output without a device, for tests that never touch audio hardware.
+    #[cfg(test)]
+    pub(crate) fn silent() -> Self {
+        Self::with_output(None)
+    }
+
+    /// Stream state and note-queue overflow count; a missing or failed device is not alive.
+    pub fn health(&self) -> Health {
+        self.output
+            .as_ref()
+            .map_or(Health::default(), Output::health)
+    }
+
     /// An output device is open and running.
     pub fn is_available(&self) -> bool {
-        self.output.as_ref().is_some_and(Output::is_alive)
+        self.health().alive
     }
 
     /// Follows a new or reset simulation: skips its retained events and re-anchors the
@@ -173,22 +187,37 @@ impl EngineSound {
 
     /// Compact sound toggle and volume slider for a right-to-left top bar layout.
     pub fn controls(&mut self, ui: &mut egui::Ui, lang: Language) {
+        let health = self.health();
         let available = self.is_available();
         ui.add_enabled_ui(available && self.enabled, |ui| {
             ui.spacing_mut().slider_width = SLIDER_W;
             ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false))
                 .on_hover_text(l(lang, "Volume", "Głośność"));
         });
+        let hint = l(
+            lang,
+            "Engine sound from the simulated combustion events",
+            "Dźwięk silnika z symulowanych zapłonów",
+        );
+        let hint = if health.notes_overwritten == 0 {
+            hint.to_owned()
+        } else {
+            format!(
+                "{hint} ({}{})",
+                l(
+                    lang,
+                    "audio queue overflow, dropped notes: ",
+                    "przepełnienie kolejki audio, porzucone nuty: ",
+                ),
+                health.notes_overwritten
+            )
+        };
         let toggle = ui
             .add_enabled(
                 available,
                 egui::Button::selectable(available && self.enabled, l(lang, "Sound", "Dźwięk")),
             )
-            .on_hover_text(l(
-                lang,
-                "Engine sound from the simulated combustion events",
-                "Dźwięk silnika z symulowanych zapłonów",
-            ))
+            .on_hover_text(hint)
             .on_disabled_hover_text(l(
                 lang,
                 "No audio output device: the simulation runs silently",
@@ -359,5 +388,64 @@ mod tests {
         let sound = EngineSound::with_output(None);
         assert_eq!(sound.gain(false), 0.0);
         assert!((sound.gain(true) - DEFAULT_VOLUME * DEFAULT_VOLUME).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stalled_frame_at_five_times_keeps_every_combustion_event() {
+        let mut s = sim();
+        s.prewarm();
+        crank(&mut s, 1.0);
+        s.update_controls(|c| c.starter = false);
+        for _ in 0..180 {
+            s.tick(1.0 / 60.0);
+        }
+        s.update_controls(|c| {
+            c.pedal = 1.0;
+            c.load = LoadModel::Dyno(DynoParams {
+                target_rpm: 6800.0,
+                ..DynoParams::default()
+            });
+        });
+        for _ in 0..240 {
+            s.tick(1.0 / 60.0);
+        }
+        assert!(s.telemetry().rpm > 6000.0, "rpm {:.0}", s.telemetry().rpm);
+
+        // Same cursor handling as `EngineSound::feed`, with a 150 ms stalled UI frame
+        // (the audio latency cap) while the simulation runs at 5× speed.
+        let mut cursor = s.cylinder_events().next_seq();
+        let mut stalled_events = 0usize;
+        for frame in 0..60u32 {
+            let wall_s = if frame == 30 { 0.15_f32 } else { FRAME_S };
+            let mut remaining = wall_s * 5.0;
+            while remaining > 0.0 {
+                let step = remaining.min(MAX_TICK_S);
+                s.tick(step);
+                remaining -= step;
+            }
+            let ring = s.cylinder_events();
+            let expected_end = ring.next_seq();
+            let seqs: Vec<u64> = ring.since(cursor).map(|ev| ev.seq).collect();
+            if frame == 30 {
+                stalled_events = seqs.len();
+            }
+            assert_eq!(
+                seqs.len() as u64,
+                expected_end - cursor,
+                "frame {frame}: combustion events were overwritten before feed"
+            );
+            for (i, seq) in seqs.iter().enumerate() {
+                assert_eq!(
+                    *seq,
+                    cursor + i as u64,
+                    "frame {frame}: gap in event sequence"
+                );
+            }
+            cursor = expected_end;
+        }
+        assert!(
+            stalled_events > 150,
+            "the 150 ms stall only produced {stalled_events} events; test is too weak"
+        );
     }
 }

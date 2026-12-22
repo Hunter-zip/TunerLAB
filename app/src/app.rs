@@ -188,6 +188,9 @@ impl TunerApp {
             self.autopsy.close();
             self.maps = MapEditor::default();
             self.dyno = DynoBench::default();
+            // A new engine starts a fresh course: progress and its dyno baseline belong to
+            // the old engine and its run counter (which just went back to zero).
+            self.course = Course::default();
             self.inputs.ignition = false;
             self.inputs.pedal_pct = 0.0;
         }
@@ -1618,5 +1621,63 @@ fn held_slider(ui: &mut egui::Ui, value: &mut f32, held: Option<f32>) {
         None => {
             ui.add(egui::Slider::new(value, 0.0..=100.0).suffix(" %"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app(preset: Preset) -> TunerApp {
+        let sim = EngineSim::with_base_calibration(preset.spec(), SEED).expect("valid preset");
+        let base_cal = *sim.calibration();
+        let event_cursor = sim.events().next_seq();
+        TunerApp {
+            lang: Language::Pl,
+            preset,
+            sim,
+            tab: Tab::Dashboard,
+            truth_view: false,
+            speed: 1.0,
+            paused: false,
+            last_frame: None,
+            inputs: DriverInputs::default(),
+            starter_button: false,
+            held: KeyState::default(),
+            history: History::default(),
+            events: VecDeque::new(),
+            event_cursor,
+            maps: MapEditor::default(),
+            dyno: DynoBench::default(),
+            autopsy: Autopsy::default(),
+            course: Course::default(),
+            base_cal,
+            sound: EngineSound::silent(),
+        }
+    }
+
+    #[test]
+    fn switching_preset_resets_course_and_unblocks_dyno_steps() {
+        let mut app = test_app(Preset::NaturallyAspirated);
+        // Old engine has three sweeps; the lesson's first dyno step starts at 3.
+        app.dyno.completed = 3;
+        app.course.start(2, 3);
+        assert!(app.course.is_active());
+        assert_eq!(app.course.new_runs(3), 0);
+
+        app.switch_preset(Preset::Turbo);
+
+        assert_eq!(app.preset, Preset::Turbo);
+        assert_eq!(app.dyno.completed, 0, "new engine starts with no dyno runs");
+        assert!(
+            !app.course.is_active(),
+            "old course step must not survive a preset change"
+        );
+        assert_eq!(app.course.selected, 0);
+        assert_eq!(app.course.new_runs(0), 0);
+
+        // The lesson started on the new engine counts its first sweep immediately.
+        app.course.start(2, 0);
+        assert_eq!(app.course.new_runs(1), 1);
     }
 }

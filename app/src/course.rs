@@ -645,7 +645,7 @@ impl Course {
             .map_or(0, |a| total.saturating_sub(a.runs_at_start))
     }
 
-    fn start(&mut self, lesson: usize, total_runs: u32) {
+    pub(crate) fn start(&mut self, lesson: usize, total_runs: u32) {
         self.selected = lesson;
         self.flash_s = 0.0;
         self.active = Some(Active {
