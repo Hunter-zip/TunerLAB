@@ -6,9 +6,11 @@ use super::status::{EngineCondition, FailureCause, Warning};
 
 /// Capacity of the diagnostic event log.
 pub const EVENT_LOG_CAPACITY: usize = 64;
-/// Capacity of the combustion event ring. At 8000 rpm a V8 fires 533 times per second, so
-/// 128 slots cover > 200 ms – far more than one audio buffer period.
-pub const CYLINDER_EVENT_CAPACITY: usize = 128;
+/// Capacity of the combustion event ring. At 5× speed a 4-cylinder engine at 6800 rpm fires
+/// about 1133 times per second, so 128 slots covered only ~113 ms and a stalled 150 ms UI
+/// frame dropped the oldest pulses before audio could consume them. 2048 slots cover ~1.8 s
+/// at that rate, and still more than 0.5 s for a V8 at 8000 rpm and 5× speed.
+pub const CYLINDER_EVENT_CAPACITY: usize = 2048;
 
 /// What happened.
 #[derive(Debug, Clone, Copy, PartialEq)]
